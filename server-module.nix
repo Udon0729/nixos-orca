@@ -8,44 +8,53 @@ let
   cfg = config.services.orca-server;
   dataDir = "${config.users.users.${cfg.user}.home}/.local/state/orca-server";
 
+  ip = "${pkgs.iproute2}/bin/ip";
+  ss = "${pkgs.iproute2}/bin/ss";
+  grep = "${pkgs.gnugrep}/bin/grep";
+  awk = "${pkgs.gawk}/bin/awk";
+
   # Orca creates pairing offers on demand (`orca-ide pair`, and every mobile offer) only on a
   # listener that covers all interfaces. With mobilePairing the firewall rule is what keeps the
   # port to cfg.interface. --no-pairing keeps the start-up offer out of the journal.
   listenFlags = if cfg.mobilePairing then "--bind 0.0.0.0 --no-pairing" else ''--bind "$address"'';
 
-  ip = "${pkgs.iproute2}/bin/ip";
+  # Orca does not retry a bind that fails, and it counts each failure towards its crash limit.
+  # So start only when the bind can succeed. Each snippet below waits for one precondition.
 
-  start = pkgs.writeShellScript "orca-server-start" ''
-    set -eu
-    address=${lib.escapeShellArg (if cfg.bindAddress == null then "" else cfg.bindAddress)}
-    # Orca does not retry a bind that fails, and it counts each failure towards its crash limit.
-    # So start only when the bind can succeed.
-    ${
-      if cfg.mobilePairing then
-        ''
-          while ${pkgs.iproute2}/bin/ss -ltnH 'sport = :${toString cfg.port}' | ${pkgs.gnugrep}/bin/grep -q .; do
-            echo "waiting for port ${toString cfg.port} to be free"
-            sleep 5
-          done
-        ''
-      else
-        ''
-          if [ -n "$address" ]; then
-            until ${ip} -4 -o address show | ${pkgs.gnugrep}/bin/grep -qF " $address/"; do
-              echo "waiting for the address $address"
-              sleep 5
-            done
-          fi
-        ''
-    }
+  # mobilePairing listens on 0.0.0.0, so any listener on the port is in the way.
+  waitForFreePort = lib.optionalString cfg.mobilePairing ''
+    while ${ss} -ltnH 'sport = :${toString cfg.port}' | ${grep} -q .; do
+      echo "waiting for port ${toString cfg.port} to be free"
+      sleep 5
+    done
+  '';
+
+  # Otherwise the server binds to one address. If bindAddress names it, wait until it exists.
+  waitForBindAddress = lib.optionalString (!cfg.mobilePairing && cfg.bindAddress != null) ''
+    until ${ip} -4 -o address show | ${grep} -qF " $address/"; do
+      echo "waiting for the address $address"
+      sleep 5
+    done
+  '';
+
+  # With no bindAddress, take the first global IPv4 address of the interface.
+  resolveInterfaceAddress = ''
     while [ -z "$address" ]; do
       address="$(${ip} -4 -o address show dev ${lib.escapeShellArg cfg.interface} scope global 2>/dev/null \
-        | ${pkgs.gawk}/bin/awk '{ sub(/\/.*/, "", $4); print $4; exit }')"
+        | ${awk} '{ sub(/\/.*/, "", $4); print $4; exit }')"
       if [ -z "$address" ]; then
         echo "waiting for an IPv4 address on ${cfg.interface}"
         sleep 5
       fi
     done
+  '';
+
+  start = pkgs.writeShellScript "orca-server-start" ''
+    set -eu
+    address=${lib.escapeShellArg (if cfg.bindAddress == null then "" else cfg.bindAddress)}
+    ${waitForFreePort}
+    ${waitForBindAddress}
+    ${resolveInterfaceAddress}
     ${pkgs.coreutils}/bin/install -d -m 700 ${lib.escapeShellArg dataDir}
     exec ${lib.getExe cfg.package} serve --supervise --refuse-public \
       --port ${toString cfg.port} ${listenFlags} --pairing-address "$address"

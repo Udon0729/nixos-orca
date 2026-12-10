@@ -1,57 +1,85 @@
 # nixos-orca
 
-[Orca](https://github.com/stablyai/orca)（stablyai/orca のデスクトップアプリ）を NixOS に入れて、自動で最新版に追従させるための flake です。Orca は nixpkgs に入っていません（[stablyai/orca#20128](https://github.com/stablyai/orca/issues/20128)）。この flake は公式リリースの AppImage をバージョンとハッシュで固定して包みます。
+Packages [Orca](https://github.com/stablyai/orca) for NixOS and tracks its official AppImage releases by version and hash. Orca is not in nixpkgs ([stablyai/orca#20128](https://github.com/stablyai/orca/issues/20128)).
 
-対応は `x86_64-linux` だけです。
+Supported system: `x86_64-linux` only.
 
-## この flake が提供するもの
+## Requirements
 
-| 出力 | 内容 |
+- Nix flakes enabled: `nix.settings.experimental-features = [ "nix-command" "flakes" ];`
+- For `services.orca-server`: `networking.firewall.enable = true;` (the module relies on it to keep the port on one interface), and a normal user with a home directory (`isNormalUser = true;`). Root and system users are rejected.
+
+## Outputs
+
+| Output | Contents |
 | --- | --- |
-| `packages.x86_64-linux.default` | Orca 本体。`orca-ide`、`orca-ide-desktop`、デスクトップエントリ、アイコンを含みます。 |
-| `nixosModules.default` | `programs.orca.enable = true;` で上のパッケージをシステムに入れます。`services.orca-server` で常時起動のランタイムを動かします。 |
-| `checks.x86_64-linux.vm` | NixOS の VM で X セッションを起動し、Orca のウィンドウが表示されることを確かめるテストです。 |
-| `checks.x86_64-linux.server` | 3 台の VM で `services.orca-server` の起動、待ち受けアドレス、ファイアウォール、再起動、ペアリングを確かめるテストです。 |
-| `examples/host` | ACEMAGIC Matrix Mini M1 向けの NixOS 構成例です。 |
+| `packages.x86_64-linux.default` | Orca, including `orca-ide`, `orca-ide-desktop`, the desktop entry, and icons. |
+| `nixosModules.default` | `programs.orca.enable = true;` installs the app. `services.orca-server.enable = true;` runs the always-on runtime (requires `user`). |
+| `checks.x86_64-linux.vm` | Boots an X session in a VM and checks that the Orca window appears. |
+| `checks.x86_64-linux.server` | Three server VMs and one client VM exercise startup, listen address, firewall, restarts, and pairing. |
+| `checks.x86_64-linux.package` | Builds the Orca package. |
+| `checks.x86_64-linux.existing-config` | Evaluation check for adding the module to an existing configuration, including settings that must be rejected. |
+| `examples/host` | Example NixOS configuration for an ACEMAGIC Matrix Mini M1. |
 
-## コマンド名（`orca` の衝突について）
+## Use in an existing configuration
 
-Linux では `orca` という名前を GNOME のスクリーンリーダーが使っています。NixOS では GNOME、Plasma、COSMIC などが `services.orca.enable` を既定で有効にするので、同じ名前のコマンドを入れると衝突します。
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    nixos-orca = {
+      url = "github:Udon0729/nixos-orca";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
-この flake は Orca 公式の `.deb` と同じ名前に合わせました。
+  outputs =
+    { nixpkgs, nixos-orca, ... }:
+    {
+      nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+        system = "x86_64-linux";
+        modules = [
+          nixos-orca.nixosModules.default
+          ./configuration.nix
+        ];
+      };
+    };
+}
+```
 
-| コマンド | 役割 |
+`programs.orca.enable` installs the desktop app; `services.orca-server.enable` runs the always-on runtime (requires `user`). Either works alone.
+
+`programs.orca.package` overrides the package (default: `pkgs.callPackage ./package.nix { }`, the same definition as `packages.x86_64-linux.default`). `services.orca-server.package` defaults to `programs.orca.package`.
+
+## Command names
+
+Linux already has an `orca` command: the GNOME screen reader. GNOME, Plasma, COSMIC, and others enable `services.orca` by default, so another `orca` conflicts.
+
+This flake follows the names used by Orca's official `.deb`:
+
+| Command | Purpose |
 | --- | --- |
-| `orca-ide` | Orca の CLI です。公式ドキュメントの `orca ...` は、Linux では `orca-ide ...` と読み替えます。 |
-| `orca-ide-desktop` | デスクトップアプリを起動します。アプリ一覧の「Orca」はこのコマンドを実行します。 |
-| `orca` | 既定では入れません。 |
+| `orca-ide` | Orca CLI. Replace `orca ...` in upstream docs with `orca-ide ...` on Linux. |
+| `orca-ide-desktop` | Launches the desktop app. The "Orca" desktop entry runs this. |
+| `orca` | Not installed by default. |
 
-Orca が開くターミナルの中では、Orca 自身が `orca` を PATH の先頭に置きます。そのため、エージェントは macOS と同じ `orca ...` を使えます。
+Inside terminals opened by Orca, Orca puts its own `orca` first in `PATH`, so agents can use `orca ...` as on macOS.
 
-スクリーンリーダーを使わず、普段のシェルでも `orca` と打ちたい場合は、次の 2 行を足します。両方を有効にすると、ビルド時にエラーで止まります。
+To install the short command in your normal shell, disable the screen reader too:
 
 ```nix
 programs.orca.shortCommand.enable = true;
 services.orca.enable = false;
 ```
 
-## NixOS マシンへのインストール
+Enabling both fails at build time.
 
-対象は ACEMAGIC Matrix Mini M1（Ryzen 7 7735HS、Radeon 680M）です。`examples/host` は次の設定を含みます。
+## Install on a NixOS machine
 
-- `programs.orca.enable = true;`
-- `boot.kernelPackages = pkgs.linuxPackages_latest;`
-- amdgpu（`hardware.graphics.enable` と `hardware.amdgpu.initrd.enable`）
-- `hardware.enableRedistributableFirmware`（Wi-Fi のファームウェアを含みます）と AMD マイクロコード
-- `services.fwupd.enable`
-- `amd_pstate=active` と power-profiles-daemon
-- GNOME、systemd-boot、NetworkManager、日本語ロケール
-- Tailscale と `services.orca-server`（[常時起動の Orca ランタイム](#常時起動の-orca-ランタイム)を参照）
+The example targets an ACEMAGIC Matrix Mini M1 (Ryzen 7 7735HS, Radeon 680M). It enables Orca, the server runtime, Tailscale, GNOME, the latest kernel, amdgpu, redistributable firmware and AMD microcode, fwupd, power-profiles-daemon, systemd-boot, NetworkManager, and a Japanese locale.
 
-インストールは次の順に進めます。
-
-1. NixOS のインストーラ USB で起動し、ディスクを分割して `/mnt` にマウントします。Windows 11 を残す場合は、既存の EFI パーティションを `/mnt/boot` にマウントします。
-2. 構成例をコピーします。
+1. Boot the NixOS installer, partition the disk, and mount it at `/mnt`. If you keep Windows 11, mount the existing EFI partition at `/mnt/boot`.
+2. Copy the example:
 
    ```sh
    nix-shell -p git --run 'git clone https://github.com/Udon0729/nixos-orca'
@@ -60,99 +88,96 @@ services.orca.enable = false;
    sudo cp examples/host/flake.nix examples/host/configuration.nix /mnt/etc/nixos/
    ```
 
-3. `hardware-configuration.nix` をマシン上で生成します。このファイルはリポジトリに入っていません。生成しないと、評価がエラーで止まります。
+3. Generate `hardware-configuration.nix` on the machine. It is not in the repository; evaluation fails without it.
 
    ```sh
    sudo nixos-generate-config --root /mnt --show-hardware-config \
      | sudo tee /mnt/etc/nixos/hardware-configuration.nix
    ```
 
-4. `/mnt/etc/nixos/configuration.nix` のユーザー名 `owner`（`users.users` と `services.orca-server.user` の 2 か所）とホスト名 `matrix-mini` を書き換えます。
-5. インストールします。
+4. Edit `/mnt/etc/nixos/configuration.nix`: change the user `owner` (in `users.users` and `services.orca-server.user`) and the hostname `matrix-mini`. If you rename the host, also update `nixosConfigurations.matrix-mini` in `examples/host/flake.nix` and the `--flake ...#matrix-mini` argument below.
+5. Install:
 
    ```sh
    sudo nixos-install --flake /mnt/etc/nixos#matrix-mini
    ```
 
-6. 再起動してログインし、アプリ一覧から「Orca」を起動します。
+6. Reboot, log in, and start "Orca" from the application list.
 
-`system.stateVersion` は、インストールした時点の値のまま変えません。
+Do not change `system.stateVersion` after installation.
 
-## 常時起動の Orca ランタイム
+## Always-on Orca runtime
 
-`services.orca-server` は、この NixOS マシンを Orca の入口にします。スマートフォンや Mac の Orca はこのマシンのランタイムに接続します。プロジェクト、ターミナル、エージェントはこのマシン上で動き続けるので、Mac がスリープしても止まりません。
+`services.orca-server` makes this machine an Orca entry point. Orca on a phone or Mac connects to this runtime, so projects, terminals, and agents keep running here even when the Mac sleeps.
 
-### 仕組み
+- Runs `orca-ide serve --supervise` as a systemd **user** unit, `orca-server.service`, for the configured user. It does not run as root.
+- Enables lingering for that user, so the unit starts at boot without a login.
+- Stores state in `~/.local/state/orca-server` (mode 700), separate from the desktop app profile in `~/.config`.
+- Opens the port only on `interface` (default `tailscale0`). Requires `networking.firewall.enable = true;`.
+- Orca itself rejects sources other than localhost, LAN, and Tailscale (`--refuse-public`).
 
-- `orca-ide serve --supervise` を、指定したユーザーの systemd ユーザーユニット `orca-server.service` として動かします。root では動きません。
-- そのユーザーに lingering を設定します。ログインしなくても、起動時にユニットが立ち上がります。
-- 状態は `~/.local/state/orca-server`（モード 700）に置きます。デスクトップアプリのプロファイル（`~/.config`）とは別です。
-- ファイアウォールは、ポートを `interface`（既定は `tailscale0`）だけに開けます。ほかのインターフェースには開けません。
-- Orca 自身も、localhost、LAN、Tailscale 以外の送信元を拒否します（`--refuse-public`）。
-
-| オプション | 既定値 | 内容 |
+| Option | Default | Description |
 | --- | --- | --- |
-| `enable` | `false` | サービスを有効にします。 |
-| `user` | なし（必須） | ランタイムを動かす一般ユーザーです。 |
-| `interface` | `"tailscale0"` | ファイアウォールでポートを開ける唯一のインターフェースです。`bindAddress` がなければ、このインターフェースの IPv4 アドレスを待って使います。 |
-| `bindAddress` | `null` | ペアリングリンクに使う IPv4 アドレスを直接指定します。`mobilePairing` が `false` なら、待ち受けにも使います。 |
-| `port` | `6768` | TCP ポートです。 |
-| `mobilePairing` | `false` | スマートフォンのペアリングと、`orca-server pair` によるペアリングを有効にします。 |
-| `openFirewall` | `true` | `interface` にだけポートを開けます。 |
+| `enable` | `false` | Enable the service. |
+| `package` | `programs.orca.package` | Orca package used for the runtime. |
+| `user` | required | Normal user that owns the runtime. Must have a home directory. |
+| `interface` | `"tailscale0"` | Only interface where the firewall opens `port`. If `bindAddress` is unset, the server waits for and binds to this interface's IPv4 address. |
+| `bindAddress` | `null` | Literal IPv4 address on `interface`. Used in pairing links, and for binding when `mobilePairing` is off. |
+| `port` | `6768` | TCP port. |
+| `mobilePairing` | `false` | Enable phone pairing and `orca-server pair`. |
+| `openFirewall` | `true` | Open `port` on `interface` only. |
 
-`mobilePairing` で待ち受け方が変わります。これは Orca の仕様です。
+`mobilePairing` changes how Orca listens (an Orca behavior):
 
-| `mobilePairing` | 待ち受けアドレス | ペアリングの方法 |
+| `mobilePairing` | Listener | Pairing |
 | --- | --- | --- |
-| `false` | `interface` のアドレスだけ | サービスを止めて、ターミナルで `orca-server serve` を 1 回動かします（下記）。スマートフォンはペアリングできません。 |
-| `true` | `0.0.0.0`（全インターフェース） | `orca-server pair` でいつでもリンクを作れます。到達できる範囲は、ファイアウォールが `interface` に限ります。 |
+| `false` | one address (`interface` or `bindAddress`) | Stop the unit and run `orca-server serve` once in a terminal. Phones cannot pair. |
+| `true` | `0.0.0.0` | `orca-server pair` works at any time. The firewall still limits reachability to `interface`. |
 
-`examples/host` はスマートフォンを使う前提で、`mobilePairing = true` にしています。
+`examples/host` sets `mobilePairing = true`. `orca-server` is a wrapper around `orca-ide` that targets the service profile; run it as the service user.
 
-`orca-server` コマンドは、サービスのプロファイルを対象にした `orca-ide` です。サービスを動かすユーザーで実行します。
+### Tailscale first-time setup
 
-### Tailscale の初回設定
-
-`examples/host` は `services.tailscale.enable = true;` を含みます。認証キーはリポジトリに入れません。初回だけ、マシン上で次を実行してブラウザで認証します。
+`examples/host` enables Tailscale. Do not commit an auth key. Authenticate once on the machine:
 
 ```sh
 sudo tailscale up
 tailscale ip -4
 ```
 
-`orca-server.service` は、`tailscale0` に IPv4 アドレスが付くまで待ってから起動します。`mobilePairing = true` のときは、ポートが空くまでも待ちます。別のプログラム（デスクトップアプリなど）が同じポートを使っている間は起動しません。`journalctl --user -u orca-server` に `waiting for port` と出ます。確認には次を使います。
+`orca-server.service` waits for an IPv4 address on `tailscale0` (or for `bindAddress`), and with `mobilePairing` also waits for the port to be free. If another program holds the port, the journal shows `waiting for port`. Check with:
 
 ```sh
 systemctl --user status orca-server
 orca-server status --json
 ```
 
-認証キーで自動化したい場合は、キーをリポジトリの外のファイルに置き、`services.tailscale.authKeyFile = "/path/to/key";` を指定します。
+For automation, set `services.tailscale.authKeyFile = "/path/to/key";`.
 
-### スマートフォンと Mac をペアリングする
+### Pair a phone or Mac
 
-ペアリングリンクは、このランタイムへのアクセス権です。パスワードと同じように扱ってください。
+A pairing link grants access to the runtime. Treat it like a password.
 
-スマートフォン（Tailscale に接続した状態）では、マシン上で QR コードを表示し、Orca Mobile の **Pair** で読み取ります。
+With the phone on Tailscale, show a QR code on the machine and scan it with **Pair** in Orca Mobile:
 
 ```sh
 orca-server pair --mobile --address "$(tailscale ip -4)"
 ```
 
-Mac では、マシン上でリンクを作ります。
+For a Mac, create a link on the machine:
 
 ```sh
 orca-server pair --address "$(tailscale ip -4)"
 ```
 
-Mac の Orca で **Settings → Remote Orca Servers → Add Server** を開き、リンクを貼ります。CLI でも追加できます。
+Open **Settings → Remote Orca Servers → Add Server** in Orca on the Mac and paste the link, or use the CLI:
 
 ```sh
 orca environment add --name nixos --pairing-code 'orca://pair?...'
 orca status --environment nixos --json
 ```
 
-`mobilePairing = false` のまま Mac だけをペアリングする場合は、サービスを止めてから 1 回だけ手動で起動します。表示されたリンクを Mac に登録したら、Ctrl-C で止めてサービスに戻します。登録は再起動後も残ります。
+With `mobilePairing = false`, stop the unit and run the server once manually:
 
 ```sh
 systemctl --user stop orca-server
@@ -160,28 +185,24 @@ orca-server serve --refuse-public --port 6768 --bind "$(tailscale ip -4)" --pair
 systemctl --user start orca-server
 ```
 
-エージェントの認証情報は、サーバー側に必要です。マシン上で登録します。
+Register the printed link on the Mac, then stop the manual process. The grant survives restarts.
+
+Agent credentials live on the server:
 
 ```sh
 orca-server account add --agent claude
 orca-server account list
 ```
 
-### Orca を更新したあと
+Put agent CLIs (e.g. `claude`) in the NixOS system profile or the user profile. The unit's `PATH` includes `/run/wrappers/bin`, `/etc/profiles/per-user/owner/bin`, and `/run/current-system/sw/bin`.
 
-`nixos-rebuild switch` は、ユーザーユニットを再起動しません。新しい Orca でランタイムを動かすには、次を実行するか、マシンを再起動します。
+### After updating Orca
 
-```sh
-systemctl --user restart orca-server
-```
+`nixos-rebuild switch` does not restart user units. Run `systemctl --user restart orca-server` (or reboot) to use the new Orca. Orca logs that terminals survive a restart (`terminals survive an orcad restart: yes`); restarting while agents are running is not covered by this repository's tests.
 
-Orca は、再起動してもターミナルが残ると起動ログに出します（`terminals survive an orcad restart: yes`）。エージェントが動いている状態での再起動は、このリポジトリのテストでは確かめていません。
+### Crash loop
 
-### クラッシュが続いたとき
-
-ランタイムが落ちると、Orca のスーパーバイザーが再起動します。ユニット全体が落ちると、systemd が再起動します。
-
-ただし、15 分以内に 6 回落ちると、Orca は再起動をやめます。これは Orca 自身の安全装置で、マシンを再起動しても解除されません。`journalctl --user -u orca-server` に `Not starting: Orca serve failed 6 times in 15 minutes` と出ます。原因を直してから、記録を消して起動し直します。
+Orca's supervisor restarts the runtime, and systemd restarts the unit if the whole unit exits. After 6 failures in 15 minutes, however, Orca stops restarting. The brake survives reboots and Orca updates. The journal shows `Not starting: Orca serve failed 6 times in 15 minutes`. Fix the cause, then:
 
 ```sh
 systemctl --user stop orca-server
@@ -189,55 +210,22 @@ rm ~/.local/state/orca-server/serve-supervisor-brake.json
 systemctl --user start orca-server
 ```
 
-Orca を更新しても、この記録は消えません。
+### Remote compute servers
 
-### 計算サーバーを使う
+To reach an existing runtime on a compute server, either add the server to the service user's `~/.ssh/config` and use it as an SSH target, or pair its runtime with `orca-server environment add`. Neither path is verified end-to-end here. Do not stop, update, or roll back an existing runtime on a compute server.
 
-計算サーバーで動いている既存の Orca ランタイムは、止めたり再起動したりしないでください。`orca environment stop`、`update`、`rollback` は、計算サーバーに対して実行しません。下の手順は、どちらも既存のランタイムに触れません。
+## Updates
 
-Mac やスマートフォンから、NixOS マシン経由で計算サーバーの作業に届くかどうかは、まだ実機で確かめていません。考えられる構成は 2 つあります。どちらが動くかは未確認です。
+Orca in the Nix store cannot update itself; updates arrive through this flake.
 
-**構成 A: 計算サーバーを NixOS 側の SSH ターゲットにする。** NixOS のランタイムが SSH で計算サーバーに入り、ワークスペースを開きます。計算サーバー側の Orca ランタイムは使いません。
+1. `.github/workflows/update.yml` checks stablyai/orca every 6 hours.
+2. `scripts/update-pin.sh` rewrites the version, URL, and hash in `sources.json`.
+3. The same job runs `nix flake check` (package build and VM tests) and evaluates `examples/host`.
+4. Only if everything passes, the `sources.json` commit is pushed to `main`. On failure, `main` stays unchanged and GitHub emails the failure.
 
-1. サービスのユーザーの `~/.ssh/config` に計算サーバーを書き、鍵でログインできるようにします。公式ドキュメントによると、Orca は `~/.ssh/config` の Host を SSH ターゲットとして取り込みます。
-2. NixOS マシンで `orca-server host list --json` を実行します。計算サーバーが `ssh:<target-id>` として出ることを確かめます。
-3. NixOS のランタイムで、計算サーバー上のリポジトリを開きます。Mac の Orca で NixOS のサーバーを選び、SSH ターゲット上のプロジェクトを追加できるかを確かめます。
-4. Mac で `orca worktree list --environment nixos --json` を実行します。計算サーバー上のワークスペースが出るかを確かめます。
-5. スマートフォンの Orca Mobile で、NixOS のランタイムの下にそのワークスペースが出るかを確かめます。
+The workflow uses only `GITHUB_TOKEN`. Pull requests created with `GITHUB_TOKEN` do not trigger CI, so it pushes tested commits directly instead of opening a PR.
 
-`orca host list` は `--environment` で接続先を切り替えられません。SSH ターゲットの一覧は、NixOS マシン上で確認します。
-
-**構成 B: 環境を連鎖させる（Mac → NixOS → 計算サーバーのランタイム）。** NixOS のランタイムに、計算サーバーの Orca ランタイムをペアリングします。
-
-1. 計算サーバーで、動いているランタイムにリンクを作らせます。再起動は不要です。計算サーバーのランタイムが 1 つのアドレスに固定されている場合、このコマンドは失敗します。そのときは構成 A を使います。
-
-   ```sh
-   orca-ide pair --address <NixOS マシンから届くアドレス>
-   ```
-
-2. NixOS マシンで登録します。
-
-   ```sh
-   orca-server environment add --name compute --pairing-code 'orca://pair?...'
-   orca-server status --environment compute --json
-   ```
-
-3. Mac の Orca で NixOS のサーバーを選びます。`compute` のプロジェクトやワークスペースが見えるか、開けるかを確かめます。
-
-手順 3 で計算サーバーが見えなければ、連鎖は使えません。その場合、Mac とスマートフォンから計算サーバーへは、構成 A か、これまでどおりの直接のペアリングで届きます。
-
-## 更新の流れ
-
-Nix ストアに入った Orca は自分自身を更新できません。更新はこの flake を通して届きます。
-
-1. `.github/workflows/update.yml` が 6 時間ごとに stablyai/orca の最新リリースを調べます。
-2. 新しいリリースがあると、`scripts/update-pin.sh` が `sources.json` のバージョン、URL、ハッシュを書き換えます。
-3. 同じジョブの中で `nix flake check`（パッケージのビルドと VM テスト）と `examples/host` の評価を実行します。
-4. すべて成功したときだけ、`sources.json` のコミットを `main` に push します。失敗すると `main` は変わらず、GitHub が失敗をメールで通知します。次の実行がもう一度試します。
-
-このワークフローは `GITHUB_TOKEN` だけを使います。`GITHUB_TOKEN` で作ったプルリクエストは CI を起動しないので、プルリクエストを経由しません。テストに通ったコミットだけを同じジョブから push します。
-
-マシン側では、flake の入力を更新して切り替えます。
+On the machine:
 
 ```sh
 cd /etc/nixos
@@ -245,58 +233,47 @@ sudo nix flake update nixos-orca
 sudo nixos-rebuild switch --flake .#matrix-mini
 ```
 
-### 毎日の `nix flake update` を自動にする
+To run `nix flake update` daily, copy `templates/update-flake-lock.yml` to `.github/workflows/` in your system-config repository. It evaluates every host and pushes `flake.lock` if all hosts evaluate; then the machine only needs `git pull` and `nixos-rebuild switch`.
 
-システム構成を GitHub のリポジトリで管理している場合は、`templates/update-flake-lock.yml` をそのリポジトリの `.github/workflows/` にコピーします。このワークフローは毎日 `nix flake update` を実行し、全ホストの評価に通ったら `flake.lock` を push します。
+GitHub disables scheduled workflows in public repositories after 60 days without activity. While Orca keeps releasing, update commits count as activity. If it stops, use **Actions → update → Enable workflow**, or `gh workflow enable update.yml -R Udon0729/nixos-orca`. Trigger a run with `gh workflow run update.yml -R Udon0729/nixos-orca`.
 
-マシン側は `git pull` して `nixos-rebuild switch` するだけになります。
-
-### スケジュール実行が止まったとき
-
-GitHub は、public リポジトリで 60 日間活動がないと、スケジュール実行を自動で無効にします。Orca のリリースが続く間は、更新のコミットが活動になるので止まりません。止まった場合は、次のどちらかで再開します。
-
-- GitHub の **Actions** タブで **update** を開き、**Enable workflow** を押します。
-- `gh workflow enable update.yml -R Udon0729/nixos-orca` を実行します。
-
-すぐに 1 回動かすには、`gh workflow run update.yml -R Udon0729/nixos-orca` を実行します。
-
-## ロールバック
-
-新しい Orca に問題があるときは、1 つ前の世代に戻します。
+## Rollback
 
 ```sh
 sudo nixos-rebuild switch --rollback
 ```
 
-起動時のブートメニューからも、以前の世代を選べます。
+You can also pick an earlier generation from the boot menu.
 
-特定のバージョンに固定し続けたいときは、このリポジトリの過去のコミットを指定します。コミットは `git log -- sources.json` で探します。
+To pin a specific version, use a past commit of this repository (`git log -- sources.json`):
 
 ```sh
-sudo nix flake update nixos-orca --override-input nixos-orca github:Udon0729/nixos-orca/<コミット>
+sudo nix flake update nixos-orca --override-input nixos-orca github:Udon0729/nixos-orca/<commit>
 sudo nixos-rebuild switch --flake .#matrix-mini
 ```
 
-## 手元での確認とメンテナンス
+## Local checks
 
-| やりたいこと | コマンド |
+| Task | Command |
 | --- | --- |
-| すべてのチェックを実行する（x86_64-linux と KVM が必要） | `nix flake check -L` |
-| 構成例を評価する（macOS でも動きます） | `./scripts/eval-example-host.sh` |
-| 最新リリースに固定し直す | `./scripts/update-pin.sh` |
-| 指定したリリースに固定する | `./scripts/update-pin.sh v1.4.271` |
-| この flake の nixpkgs を更新する | `nix flake update` をブランチで実行し、プルリクエストを出す |
+| Run all checks (needs x86_64-linux and KVM) | `nix flake check -L` |
+| Evaluate the example host (works on macOS) | `./scripts/eval-example-host.sh` |
+| Pin the latest release | `./scripts/update-pin.sh` |
+| Pin a specific release | `./scripts/update-pin.sh v1.4.271` |
+| Update this flake's nixpkgs | Run `nix flake update` on a branch and open a PR |
 
-モジュールは、ホスト側の `pkgs` でパッケージを組み立てます。このリポジトリの `flake.lock` にある nixpkgs は、CI と `packages` 出力だけが使います。
+`scripts/update-pin.sh` needs `gh`, `jq`, and `python3`. On macOS, `nix flake check` skips the `x86_64-linux` checks.
 
-## 既知の制限
+The module builds the package with the host's `pkgs`. The nixpkgs in this repository's `flake.lock` is used only by CI and the `packages` output.
 
-- このリポジトリを private にすると、Nix は `access-tokens` の設定なしでは flake を取得できません（404 になります）。
-- Orca は bubblewrap の FHS 環境の中で動きます。Orca のターミナルから起動したプロセスも、その中で動きます。この環境では `sudo` のような setuid コマンドは動きません（`buildFHSEnv` の仕様からの推定で、未検証です）。
-- アプリ内の「Orca CLI を登録」は使いません。`~/.local/bin/orca-ide` に Nix ストアへのリンクを作りますが、FHS 環境の外では動きません。CLI は最初から `orca-ide` として入っています。
-- アプリ内の更新確認は、新しいバージョンがあることを知らせるだけです。適用はこの flake の更新で行います。
-- `services.orca-server` とデスクトップアプリは別のプロファイルを使います。同じプロジェクトをデスクトップアプリで見るには、アプリからこのマシンのランタイムにペアリングします。
+## Known limitations
 
-## ライセンスと参考
+- A private repository requires Nix `access-tokens`; otherwise fetching the flake fails with 404.
+- Orca runs inside a bubblewrap FHS environment, and processes started from its terminals run there too. Setuid commands such as `sudo` do not work there (inferred from `buildFHSEnv`, not verified).
+- Do not use "Register Orca CLI" in the app. It links `~/.local/bin/orca-ide` to the Nix store, which does not work outside the FHS environment. The CLI is already available as `orca-ide`.
+- The in-app update check only reports that a new version exists. Updates are applied through this flake.
+- `services.orca-server` and the desktop app use separate profiles. To see the same projects in the desktop app, pair it with this machine's runtime.
 
-Orca 本体は MIT ライセンスです。パッケージの構成は [FelipeMalacarne/orca-flake](https://github.com/FelipeMalacarne/orca-flake)（MIT）を参考にしましたが、この flake はそれに依存していません。
+## License
+
+Orca itself is MIT-licensed. The packaging is based on [FelipeMalacarne/orca-flake](https://github.com/FelipeMalacarne/orca-flake) (MIT) but does not depend on it.

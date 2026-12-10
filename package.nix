@@ -8,19 +8,20 @@ let
   source = lib.importJSON ./sources.json;
   inherit (source) version;
 
+  src = fetchurl { inherit (source) url hash; };
+
   contents = appimageTools.extract {
     pname = "orca-ide";
-    inherit version;
-    src = fetchurl { inherit (source) url hash; };
+    inherit version src;
   };
 
   # Orca keeps daemons and terminals alive after the launching process exits.
   dieWithParent = false;
 
+  # `wrapAppImage` runs an already-extracted AppImage directory through `-w`.
   desktop = appimageTools.wrapAppImage {
     pname = "orca-ide-desktop";
-    inherit version dieWithParent;
-    src = contents;
+    inherit version dieWithParent contents;
   };
 in
 buildFHSEnv (
